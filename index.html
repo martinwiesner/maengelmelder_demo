@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mängelmelder · KI füllt das Amtsformular aus</title>
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exifr/dist/full.umd.js"></script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<style>
+  :root {
+    --paper: #F1F2EE;
+    --surface: #FFFFFF;
+    --ink: #16181C;
+    --ink-soft: #61676E;
+    --ink-faint: #9AA0A6;
+    --line: #E1E3DD;
+    --line-strong: #CFD2CA;
+    --signal: #F2B705;
+    --signal-deep: #B5870A;
+    --auto: #2E7D52;        /* "automatisch ausgefüllt" */
+    --auto-bg: #EEF7F1;
+    --auto-line: #BFE0CC;
+    --sev-low: #3F8F5B;
+    --sev-mid: #E08A1E;
+    --sev-high: #D14B3D;
+    --sev-crit: #A3201A;
+    --radius: 4px;
+    --shadow: 0 1px 2px rgba(22,24,28,.05), 0 8px 24px rgba(22,24,28,.06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: 'Archivo', system-ui, sans-serif; font-size: 15px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: 'IBM Plex Mono', monospace; }
+
+  .hazard {
+    height: 9px;
+    background: repeating-linear-gradient(-45deg, var(--ink) 0 13px, var(--signal) 13px 26px);
+  }
+
+  /* Kopf */
+  .topbar {
+    background: var(--ink); color: #fff; padding: 18px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: baseline; gap: 12px; }
+  .brand h1 { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
+  .brand .tag {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+    letter-spacing: 0.04em; color: var(--signal); text-transform: uppercase;
+  }
+  .demo-note { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #B8BDC2; max-width: 320px; }
+
+  .keybar {
+    background: #1F2227; color: #D6D9DC; padding: 12px 24px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px;
+  }
+  .keybar label {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.04em;
+    text-transform: uppercase; color: var(--ink-faint); white-space: nowrap;
+  }
+  .keybar input, .keybar select {
+    font-family: 'IBM Plex Mono', monospace; font-size: 13px; background: #0E1013; color: #fff;
+    border: 1px solid #34383E; border-radius: var(--radius); padding: 7px 10px;
+  }
+  .keybar input { flex: 1; min-width: 200px; }
+  .keybar input:focus, .keybar select:focus { outline: 2px solid var(--signal); }
+
+  .wrap { max-width: 1140px; margin: 0 auto; padding: 28px 24px 64px; }
+
+  .steps { display: flex; gap: 8px; margin-bottom: 24px; flex-wrap: wrap; }
+  .step {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.03em;
+    text-transform: uppercase; color: var(--ink-faint); display: flex; align-items: center; gap: 8px;
+  }
+  .step .num {
+    width: 22px; height: 22px; border: 1.5px solid var(--line-strong); border-radius: 50%;
+    display: grid; place-items: center; font-weight: 600; color: var(--ink-faint); background: var(--surface);
+  }
+  .step.active { color: var(--ink); }
+  .step.active .num { border-color: var(--ink); background: var(--signal); color: var(--ink); }
+  .step .arrow { color: var(--line-strong); }
+
+  .cols { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; align-items: start; }
+  @media (max-width: 920px) { .cols { grid-template-columns: 1fr; } }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+  .card-head { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-head .eyebrow {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--ink-soft); font-weight: 500;
+  }
+  .card-body { padding: 18px; }
+  .sticky { position: sticky; top: 16px; }
+
+  /* Aufnahme */
+  .dropzone {
+    border: 2px dashed var(--line-strong); border-radius: var(--radius); padding: 34px 20px;
+    text-align: center; cursor: pointer; transition: border-color .15s, background .15s; background: #FAFBF9;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--signal-deep); background: #FFFDF4; }
+  .dropzone .ico { font-size: 30px; }
+  .dropzone .big { font-weight: 600; margin-top: 8px; }
+  .dropzone .small { color: var(--ink-soft); font-size: 13px; margin-top: 4px; }
+  .preview-wrap img { width: 100%; display: block; border-radius: var(--radius); border: 1px solid var(--line); }
+  .preview-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+  .btn {
+    font-family: 'Archivo', sans-serif; font-weight: 600; font-size: 14px;
+    border: 1px solid var(--ink); border-radius: var(--radius); padding: 11px 18px; cursor: pointer;
+    background: var(--surface); color: var(--ink); transition: transform .04s, background .15s;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-primary { background: var(--signal); border-color: var(--signal-deep); }
+  .btn-primary:hover:not(:disabled) { background: #FFC21F; }
+  .btn-ghost { border-color: var(--line-strong); color: var(--ink-soft); }
+  .btn-block { width: 100%; }
+
+  .status {
+    margin-top: 14px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px;
+    padding: 10px 12px; border-radius: var(--radius); border-left: 3px solid var(--line-strong);
+    background: #F6F7F4; color: var(--ink-soft); display: none;
+  }
+  .status.show { display: block; }
+  .status.ok { border-left-color: var(--sev-low); color: #2C6B43; background: #F1F8F3; }
+  .status.error { border-left-color: var(--sev-crit); color: var(--sev-crit); background: #FCF2F1; }
+  .status.busy { border-left-color: var(--signal); }
+  .spinner { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin .7s linear infinite; margin-right: 7px; vertical-align: -1px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── Auto-Ausfüll-Banner (das "Aha") ── */
+  .autofill-banner {
+    display: none; align-items: center; gap: 14px; flex-wrap: wrap;
+    background: var(--auto-bg); border: 1px solid var(--auto-line);
+    border-radius: var(--radius); padding: 14px 18px; margin-bottom: 18px;
+  }
+  .autofill-banner.show { display: flex; }
+  .autofill-banner .count {
+    font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 26px;
+    color: var(--auto); line-height: 1;
+  }
+  .autofill-banner .count small { font-size: 13px; color: var(--ink-soft); font-weight: 400; }
+  .autofill-banner .txt { font-size: 13.5px; color: var(--ink-soft); flex: 1; min-width: 180px; }
+  .autofill-banner .txt b { color: var(--ink); }
+
+  /* Report-Abschnitte */
+  .report.empty .report-body, .report.empty .report-foot { display: none; }
+  .empty-state { padding: 60px 24px; text-align: center; color: var(--ink-soft); }
+  .empty-state .ico { font-size: 28px; opacity: .5; }
+  .empty-state p { margin: 12px 0 0; font-size: 14px; }
+  .empty-state .formhint {
+    margin-top: 18px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px;
+    color: var(--ink-faint); border-top: 1px dashed var(--line-strong); padding-top: 14px;
+  }
+
+  .section { margin-bottom: 22px; }
+  .section-label {
+    display: flex; align-items: center; gap: 10px;
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--ink); font-weight: 600;
+    padding-bottom: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
+  }
+  .section-label .sn {
+    font-size: 10px; background: var(--ink); color: #fff; width: 18px; height: 18px;
+    display: grid; place-items: center; border-radius: 3px;
+  }
+
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .grid.three { grid-template-columns: 1fr 1fr 1fr; }
+  @media (max-width: 560px) { .grid, .grid.three { grid-template-columns: 1fr; } }
+
+  .field { position: relative; }
+  .field.full { grid-column: 1 / -1; }
+  .field > .lbl {
+    display: flex; align-items: center; gap: 8px;
+    font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.05em;
+    text-transform: uppercase; color: var(--ink-soft); margin-bottom: 6px;
+  }
+  .field input, .field textarea, .field select {
+    width: 100%; font-family: 'Archivo', sans-serif; font-size: 14px; color: var(--ink);
+    border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 9px 11px; background: var(--surface);
+    transition: background .5s, border-color .3s;
+  }
+  .field textarea { resize: vertical; min-height: 60px; line-height: 1.45; }
+  .field input:focus, .field textarea:focus, .field select:focus { outline: 2px solid var(--signal); border-color: var(--signal-deep); }
+
+  /* automatisch befülltes Feld */
+  .field.is-auto input, .field.is-auto textarea, .field.is-auto select { border-color: var(--auto-line); background: #FBFEFC; }
+  .field.is-auto > .lbl::after {
+    content: 'KI'; font-size: 9px; letter-spacing: .04em; color: var(--auto);
+    background: var(--auto-bg); border: 1px solid var(--auto-line); border-radius: 999px; padding: 1px 6px;
+  }
+  .field.is-manual > .lbl::after {
+    content: 'manuell'; font-size: 9px; color: var(--ink-faint);
+    border: 1px solid var(--line-strong); border-radius: 999px; padding: 1px 6px;
+  }
+  .field.is-auto.corrected > .lbl::after {
+    content: 'KI · korrigiert'; color: var(--signal-deep);
+    background: #FFF6DA; border: 1px solid #EBD9A0;
+  }
+  @keyframes pulse {
+    0% { background: #FFF6DA; }
+    100% { background: #FBFEFC; }
+  }
+  .field.just-filled input, .field.just-filled textarea, .field.just-filled select { animation: pulse 1s ease-out; }
+
+  .conf { font-family: 'IBM Plex Mono', monospace; font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink-soft); margin-left: auto; }
+  .conf.hi { color: #2C6B43; border-color: #B6DCC2; background: #F1F8F3; }
+  .conf.mid { color: #9A6313; border-color: #EAD3A0; background: #FCF7EC; }
+  .conf.lo { color: var(--sev-crit); border-color: #E6BDB9; background: #FCF2F1; }
+  .src { font-family: 'IBM Plex Mono', monospace; font-size: 10px; padding: 2px 7px; border-radius: 999px; background: var(--ink); color: #fff; }
+
+  #map { height: 180px; border-radius: var(--radius); border: 1px solid var(--line-strong); background: #E9EBE5; margin-top: 4px; }
+  .map-hint { font-size: 11px; color: var(--ink-faint); margin-top: 6px; }
+  .leaflet-container { font-family: 'IBM Plex Mono', monospace; }
+
+  .report-foot { padding: 16px 18px; border-top: 1px solid var(--line); background: #FAFBF9; }
+  .objects { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip { font-family: 'IBM Plex Mono', monospace; font-size: 11px; background: #EEF0EB; border: 1px solid var(--line); color: var(--ink-soft); padding: 3px 9px; border-radius: 999px; }
+
+  .output { margin-top: 24px; display: none; }
+  .output.show { display: block; }
+  .output pre { font-family: 'IBM Plex Mono', monospace; font-size: 12px; background: var(--ink); color: #E8EAE5; padding: 16px; border-radius: var(--radius); overflow-x: auto; line-height: 1.6; margin: 0; }
+  .output .k { color: var(--signal); }
+  .ticket-id { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--ink-soft); }
+  footer.foot { text-align: center; color: var(--ink-faint); font-size: 11.5px; font-family: 'IBM Plex Mono', monospace; padding: 30px 20px 10px; }
+</style>
+</head>
+<body>
+  <div class="hazard"></div>
+
+  <div class="topbar">
+    <div class="brand">
+      <h1>Mängelmelder</h1>
+      <span class="tag">Ein Foto füllt das ganze Formular</span>
+    </div>
+    <div class="demo-note">Demo. Der API-Key bleibt nur im Arbeitsspeicher dieser Sitzung und geht ausschließlich an OpenAI.</div>
+  </div>
+
+  <div class="keybar">
+    <label for="apiKey">OpenAI-Key</label>
+    <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" />
+    <label for="model">Modell</label>
+    <select id="model">
+      <option value="gpt-4o" selected>gpt-4o</option>
+      <option value="gpt-4o-mini">gpt-4o-mini</option>
+      <option value="gpt-4.1">gpt-4.1</option>
+      <option value="gpt-5">gpt-5</option>
+    </select>
+  </div>
+
+  <div class="wrap">
+    <div class="steps">
+      <div class="step active" id="st1"><span class="num">1</span> Foto wählen</div>
+      <span class="arrow">›</span>
+      <div class="step" id="st2"><span class="num">2</span> KI analysiert</div>
+      <span class="arrow">›</span>
+      <div class="step" id="st3"><span class="num">3</span> Prüfen &amp; senden</div>
+    </div>
+
+    <div class="cols">
+      <!-- Linke Spalte: Aufnahme -->
+      <div class="card sticky">
+        <div class="card-head"><span class="eyebrow">Aufnahme</span></div>
+        <div class="card-body">
+          <div id="dropzone" class="dropzone">
+            <div class="ico">📷</div>
+            <div class="big">Foto aufnehmen oder ziehen</div>
+            <div class="small">Schlagloch, defekte Laterne, wilder Müll, Graffiti …</div>
+          </div>
+          <input id="fileInput" type="file" accept="image/*" capture="environment" hidden />
+          <div id="previewWrap" class="preview-wrap" style="display:none;">
+            <img id="preview" alt="Aufgenommenes Foto" />
+            <div class="preview-actions" style="flex-direction:column;">
+              <button class="btn btn-primary btn-block" id="analyzeBtn">Formular automatisch ausfüllen (KI)</button>
+              <div style="display:flex;gap:8px;width:100%;">
+                <button class="btn btn-ghost" id="manualBtn" style="flex:1;">Ohne KI · von Hand</button>
+                <button class="btn btn-ghost" id="resetBtn">Neu</button>
+              </div>
+            </div>
+          </div>
+          <div id="status" class="status"></div>
+        </div>
+      </div>
+
+      <!-- Rechte Spalte: das lange Amtsformular -->
+      <div class="card report empty" id="report">
+        <div class="card-head">
+          <span class="eyebrow">Meldebogen · Schadensmeldung öffentlicher Raum</span>
+          <span class="ticket-id" id="methodBadge" style="display:none;"></span>
+          <span class="ticket-id" id="ticketId">ENTWURF</span>
+        </div>
+
+        <div class="empty-state" id="emptyState">
+          <div class="ico">📋</div>
+          <p>Dieser Meldebogen hat <b>19 fachliche Felder</b>.<br>
+             Normalerweise tippt man das alles von Hand.</p>
+          <div class="formhint">Aus einem Foto füllt die KI <b>alle 19</b> aus — Kontakt bleibt optional und anonym möglich →</div>
+          <button class="btn btn-ghost" id="manualEmptyBtn" style="margin-top:18px;">Lieber komplett von Hand ausfüllen</button>
+        </div>
+
+        <div class="card-body report-body" id="reportBody">
+
+          <!-- Banner: wie viele Felder die KI gefüllt hat -->
+          <div class="autofill-banner" id="autofillBanner">
+            <div class="count" id="autofillCount">0<small>/19</small></div>
+            <div class="txt"><b>fachliche Felder automatisch ausgefüllt.</b> Du prüfst und korrigierst nur noch — die Kontaktangaben unten sind optional.</div>
+          </div>
+
+          <!-- Abschnitt A: Mangel -->
+          <div class="section">
+            <div class="section-label"><span class="sn">A</span> Mangel</div>
+            <div class="grid">
+              <div class="field" data-auto id="w_art">
+                <div class="lbl">Art des Mangels <span class="conf" id="cArt">–</span></div>
+                <input id="fArt" type="text" placeholder="z. B. Schlagloch" />
+              </div>
+              <div class="field" data-auto id="w_kat">
+                <div class="lbl">Kategorie</div>
+                <select id="fKat">
+                  <option value="">–</option>
+                  <option>Straße &amp; Wege</option><option>Beleuchtung</option>
+                  <option>Müll &amp; Verschmutzung</option><option>Grünflächen &amp; Bäume</option>
+                  <option>Verkehrsschilder &amp; Markierung</option><option>Vandalismus &amp; Graffiti</option>
+                  <option>Spielplatz &amp; Mobiliar</option><option>Sonstiges</option>
+                </select>
+              </div>
+              <div class="field" data-auto id="w_unter">
+                <div class="lbl">Unterkategorie</div>
+                <input id="fUnter" type="text" placeholder="z. B. Fahrbahnschaden" />
+              </div>
+              <div class="field" data-auto id="w_sev">
+                <div class="lbl">Schweregrad</div>
+                <select id="fSev">
+                  <option value="">–</option>
+                  <option value="niedrig">niedrig</option><option value="mittel">mittel</option>
+                  <option value="hoch">hoch</option><option value="gefährlich">gefährlich</option>
+                </select>
+              </div>
+              <div class="field full" data-auto id="w_besch">
+                <div class="lbl">Beschreibung <span class="conf" id="cBesch">–</span></div>
+                <textarea id="fBesch" placeholder="Sachliche Beschreibung für die Behörde"></textarea>
+              </div>
+              <div class="field" data-auto id="w_ausmass">
+                <div class="lbl">Geschätztes Ausmaß</div>
+                <input id="fAusmass" type="text" placeholder="z. B. ca. 40 cm" />
+              </div>
+              <div class="field" data-auto id="w_flaeche">
+                <div class="lbl">Betroffene Fläche</div>
+                <select id="fFlaeche">
+                  <option value="">–</option>
+                  <option>Fahrbahn</option><option>Gehweg</option><option>Radweg</option>
+                  <option>Parkfläche</option><option>Grünfläche</option><option>Sonstige</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Abschnitt B: Gefährdung -->
+          <div class="section">
+            <div class="section-label"><span class="sn">B</span> Gefährdung &amp; Umstände</div>
+            <div class="grid">
+              <div class="field" data-auto id="w_gefahr">
+                <div class="lbl">Akute Gefahr</div>
+                <select id="fGefahr"><option value="">–</option><option>ja</option><option>nein</option><option>unklar</option></select>
+              </div>
+              <div class="field" data-auto id="w_verkehr">
+                <div class="lbl">Verkehrsbehinderung</div>
+                <select id="fVerkehr"><option value="">–</option><option>keine</option><option>teilweise</option><option>Sperrung nötig</option><option>unklar</option></select>
+              </div>
+              <div class="field" data-auto id="w_witter">
+                <div class="lbl">Witterung</div>
+                <select id="fWitter"><option value="">–</option><option>trocken</option><option>nass</option><option>Schnee/Eis</option><option>unklar</option></select>
+              </div>
+              <div class="field" data-auto id="w_licht">
+                <div class="lbl">Licht</div>
+                <select id="fLicht"><option value="">–</option><option>Tag</option><option>Dämmerung</option><option>Nacht</option><option>unklar</option></select>
+              </div>
+              <div class="field full" data-auto id="w_massnahme">
+                <div class="lbl">Empfohlene Sofortmaßnahme</div>
+                <input id="fMassnahme" type="text" placeholder="z. B. Absperrung empfohlen" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Abschnitt C: Standort -->
+          <div class="section">
+            <div class="section-label"><span class="sn">C</span> Standort <span class="src" id="locSrc" style="display:none;margin-left:6px;"></span></div>
+            <div class="grid">
+              <div class="field full" data-auto id="w_adresse">
+                <div class="lbl">Adresse</div>
+                <input id="fAdresse" type="text" placeholder="Straße, PLZ Ort" />
+              </div>
+              <div class="field" data-auto id="w_koord">
+                <div class="lbl">GPS-Koordinaten</div>
+                <input id="fKoord" class="mono" type="text" placeholder="lat, lon" />
+              </div>
+              <div class="field" data-auto id="w_orient">
+                <div class="lbl">Orientierungspunkt</div>
+                <input id="fOrient" type="text" placeholder="z. B. vor Hausnr. 12" />
+              </div>
+            </div>
+            <div id="map"></div>
+            <div class="map-hint">Stimmt der Ort nicht? Auf die Karte tippen, um den Pin zu setzen.</div>
+          </div>
+
+          <!-- Abschnitt D: Bearbeitung -->
+          <div class="section">
+            <div class="section-label"><span class="sn">D</span> Vorab-Einordnung (KI)</div>
+            <div class="grid">
+              <div class="field" data-auto id="w_fach">
+                <div class="lbl">Zuständiger Fachbereich</div>
+                <select id="fFach">
+                  <option value="">–</option>
+                  <option>Tiefbau / Straße</option><option>Straßenbeleuchtung</option>
+                  <option>Stadtreinigung</option><option>Grünflächenamt</option>
+                  <option>Verkehr &amp; Schilder</option><option>Sonstige</option>
+                </select>
+              </div>
+              <div class="field" data-auto id="w_prio">
+                <div class="lbl">Priorität</div>
+                <select id="fPrio"><option value="">–</option><option>niedrig</option><option>mittel</option><option>hoch</option><option>dringend</option></select>
+              </div>
+              <div class="field" data-auto id="w_zeit">
+                <div class="lbl">Feststellung am</div>
+                <input id="fZeit" class="mono" type="text" placeholder="Datum/Uhrzeit" />
+              </div>
+              <div class="field" data-auto id="w_datenschutz">
+                <div class="lbl">Personenbezug im Bild</div>
+                <select id="fDatenschutz"><option value="">–</option><option>keiner erkannt</option><option>Gesicht erkannt</option><option>Kennzeichen erkannt</option><option>Gesicht &amp; Kennzeichen</option></select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Abschnitt E: Melder (manuell) -->
+          <div class="section">
+            <div class="section-label"><span class="sn">E</span> Kontakt — optional</div>
+            <p style="font-size:12.5px;color:var(--ink-soft);margin:-4px 0 12px;">Anonyme Meldung möglich. Angaben nur, wenn du eine Rückmeldung möchtest.</p>
+            <div class="grid">
+              <div class="field is-manual"><div class="lbl">Name</div><input id="fName" type="text" placeholder="optional" /></div>
+              <div class="field is-manual"><div class="lbl">E-Mail</div><input id="fMail" type="email" placeholder="optional, für Rückmeldung" /></div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="report-foot report-body" id="footWrap">
+          <div class="lbl mono" style="font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-soft);">Von der KI im Bild erkannt</div>
+          <div class="objects" id="objects"></div>
+          <button class="btn btn-primary btn-block" id="submitBtn" style="margin-top:16px;">Meldung absenden</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="output" id="output">
+      <div class="card">
+        <div class="card-head"><span class="eyebrow">Übermittelter Datensatz</span><span class="ticket-id" id="sentId"></span></div>
+        <div class="card-body">
+          <p style="margin:0 0 12px;color:var(--ink-soft);font-size:13.5px;">In der echten Anwendung ginge dieser JSON-Datensatz an die Schnittstelle der Kommune (z. B. Open311). Hier nur zur Veranschaulichung:</p>
+          <pre id="outputJson"></pre>
+        </div>
+      </div>
+    </div>
+
+    <footer class="foot">Demo-Projekt · OpenAI Vision (Structured Outputs) + EXIF/GPS + OpenStreetMap · läuft im Browser</footer>
+  </div>
+
+<script>
+/* =====================================================================
+   Mängelmelder – ein Foto füllt das lange Amtsformular.
+   16 der 20 Felder kommen aus KI-Bildanalyse + GPS/Geocoding,
+   4 (Kontakt) bleiben manuell. Sichtbar gemacht durch Auto-Zähler
+   und sequenzielle Befüll-Animation.
+   ===================================================================== */
+
+const state = { file:null, previewUrl:null, apiUrl:null, coords:null, ai:null, map:null, marker:null, exifTime:null,
+                methode:null, startTime:null, aiValues:{} };
+// Felder, die die KI-Bildanalyse liefert (für die Korrektur-Auswertung; Standort/Zeit zählen separat)
+const VISION_IDS = ['fArt','fKat','fUnter','fSev','fBesch','fAusmass','fFlaeche','fGefahr','fVerkehr','fMassnahme','fWitter','fLicht','fOrient','fFach','fPrio','fDatenschutz'];
+const $ = id => document.getElementById(id);
+const dropzone = $('dropzone'), fileInput = $('fileInput');
+
+dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('drag'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+dropzone.addEventListener('drop', e => { e.preventDefault(); dropzone.classList.remove('drag'); if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); });
+fileInput.addEventListener('change', e => { if (e.target.files[0]) handleFile(e.target.files[0]); });
+$('resetBtn').addEventListener('click', resetAll);
+$('analyzeBtn').addEventListener('click', analyze);
+$('manualBtn').addEventListener('click', startManual);
+$('manualEmptyBtn').addEventListener('click', startManual);
+$('submitBtn').addEventListener('click', submitReport);
+
+async function handleFile(file) {
+  if (!file.type.startsWith('image/')) { setStatus('Bitte eine Bilddatei wählen.', 'error'); return; }
+  state.file = file;
+  state.previewUrl = await fileToDataUrl(file);
+  $('preview').src = state.previewUrl;
+  dropzone.style.display = 'none'; $('previewWrap').style.display = 'block';
+  setStep(2); setStatus('Foto bereit. Jetzt Formular ausfüllen lassen.', '');
+  $('output').classList.remove('show');
+}
+
+function resetAll() {
+  Object.assign(state, { file:null, previewUrl:null, apiUrl:null, coords:null, ai:null, exifTime:null,
+                         methode:null, startTime:null, aiValues:{} });
+  fileInput.value = '';
+  dropzone.style.display = 'block'; $('previewWrap').style.display = 'none';
+  $('report').classList.add('empty'); $('emptyState').style.display = 'block';
+  $('autofillBanner').classList.remove('show'); $('output').classList.remove('show');
+  $('methodBadge').style.display = 'none';
+  document.querySelectorAll('.field[data-auto]').forEach(f => f.classList.remove('is-auto','just-filled','corrected'));
+  $('status').className = 'status'; setStep(1);
+}
+
+/* ── Variante: komplett von Hand ── */
+function startManual() {
+  state.methode = 'manuell';
+  state.aiValues = {};
+  revealReport();
+  setMethodBadge('manuell');
+  $('autofillBanner').classList.remove('show');   // nichts wurde automatisch befüllt
+  $('fZeit').value = nowLabel();                  // Zeitpunkt als einzige Vorgabe
+  // Standort darf trotzdem vom Gerät kommen (kein KI-Feature) – nur wenn ein Foto/GPS da ist
+  maybeFillLocationManually();
+  state.startTime = Date.now();
+  setStep(3);
+  setStatus('Manueller Modus: alle Felder selbst ausfüllen.', '');
+  $('report').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+async function maybeFillLocationManually() {
+  let coords = state.coords;
+  if (!coords && state.file) await readExif(state.file).then(()=>{ coords = state.coords; });
+  if (!coords) coords = await getDeviceLocation();
+  if (coords) await applyCoords(coords.lat, coords.lon, state.coords?.source || 'Gerät', false);
+}
+
+function setMethodBadge(kind) {
+  const b = $('methodBadge');
+  b.style.display = 'inline-block';
+  if (kind === 'ki') { b.textContent = '◆ ausgefüllt per KI'; b.style.color = 'var(--auto)'; }
+  else { b.textContent = '✎ von Hand'; b.style.color = 'var(--ink-soft)'; }
+}
+
+/* ── Hauptablauf ── */
+async function analyze() {
+  const key = $('apiKey').value.trim();
+  if (!key) { setStatus('Bitte oben den OpenAI-Key eintragen.', 'error'); $('apiKey').focus(); return; }
+  if (!state.file) return;
+  state.methode = 'ki'; state.aiValues = {};
+  $('analyzeBtn').disabled = true; setStep(2);
+
+  // EXIF: Zeitpunkt + GPS aus dem Originalfoto
+  setStatus('Foto-Daten werden gelesen …', 'busy', true);
+  await readExif(state.file);
+  let coords = state.coords, source = 'EXIF-Foto';
+  if (!coords) { coords = await getDeviceLocation(); source = coords ? 'Gerät' : null; }
+
+  setStatus('KI analysiert das Bild …', 'busy', true);
+  try {
+    state.apiUrl = await downscale(state.previewUrl, 1568);
+    const ai = await callOpenAI(state.apiUrl, key, $('model').value);
+    state.ai = ai;
+
+    revealReport();
+    setMethodBadge('ki');
+    if (coords) await applyCoords(coords.lat, coords.lon, source, false);
+    await renderReportAnimated(ai);   // Felder sichtbar nacheinander füllen
+    attachCorrectionTracking();
+    state.startTime = Date.now();
+
+    setStep(3);
+    setStatus('Fertig. Bitte prüfen, korrigieren und Kontaktdaten ergänzen.', 'ok');
+  } catch (err) {
+    console.error(err);
+    revealReport();
+    if (coords) await applyCoords(coords.lat, coords.lon, source, false);
+    setStatus('Analyse fehlgeschlagen: ' + err.message, 'error');
+  } finally {
+    $('analyzeBtn').disabled = false;
+  }
+}
+
+/* ── OpenAI Vision, erzwungenes JSON-Schema ── */
+async function callOpenAI(dataUrl, key, model) {
+  const schema = {
+    name: 'maengelmeldung', strict: true,
+    schema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        art_des_mangels: { type:'string' },
+        kategorie: { type:'string', enum:['Straße & Wege','Beleuchtung','Müll & Verschmutzung','Grünflächen & Bäume','Verkehrsschilder & Markierung','Vandalismus & Graffiti','Spielplatz & Mobiliar','Sonstiges'] },
+        unterkategorie: { type:'string', description:'kurze Präzisierung, z. B. "Fahrbahnschaden"' },
+        beschreibung: { type:'string', description:'1–2 sachliche Sätze für die Behörde' },
+        schweregrad: { type:'string', enum:['niedrig','mittel','hoch','gefährlich'] },
+        ausmass: { type:'string', description:'grobe Größenangabe, z. B. "ca. 40 cm"; leer wenn unklar' },
+        betroffene_flaeche: { type:'string', enum:['Fahrbahn','Gehweg','Radweg','Parkfläche','Grünfläche','Sonstige'] },
+        akute_gefahr: { type:'string', enum:['ja','nein','unklar'] },
+        verkehrsbehinderung: { type:'string', enum:['keine','teilweise','Sperrung nötig','unklar'] },
+        empfohlene_sofortmassnahme: { type:'string', description:'kurze Handlungsempfehlung, z. B. "Absperrung empfohlen"' },
+        witterung: { type:'string', enum:['trocken','nass','Schnee/Eis','unklar'] },
+        lichtverhaeltnisse: { type:'string', enum:['Tag','Dämmerung','Nacht','unklar'] },
+        orientierungspunkt: { type:'string', description:'Hausnummern, Straßennamen, Schilder, markante Gebäude im Bild; leer wenn keine' },
+        zustaendiger_fachbereich: { type:'string', enum:['Tiefbau / Straße','Straßenbeleuchtung','Stadtreinigung','Grünflächenamt','Verkehr & Schilder','Sonstige'] },
+        prioritaet: { type:'string', enum:['niedrig','mittel','hoch','dringend'] },
+        personenbezug: { type:'string', enum:['keiner erkannt','Gesicht erkannt','Kennzeichen erkannt','Gesicht & Kennzeichen'] },
+        sichtbare_objekte: { type:'array', items:{ type:'string' } },
+        konfidenz_art: { type:'number' },
+        konfidenz_beschreibung: { type:'number' }
+      },
+      required: ['art_des_mangels','kategorie','unterkategorie','beschreibung','schweregrad','ausmass','betroffene_flaeche','akute_gefahr','verkehrsbehinderung','empfohlene_sofortmassnahme','witterung','lichtverhaeltnisse','orientierungspunkt','zustaendiger_fachbereich','prioritaet','personenbezug','sichtbare_objekte','konfidenz_art','konfidenz_beschreibung']
+    }
+  };
+  const body = {
+    model,
+    messages: [
+      { role:'system', content:'Du bist ein Assistent für kommunale Mängelmeldungen. Du analysierst ein Foto aus dem öffentlichen Raum und füllst einen ausführlichen Meldebogen vor. Beschreibe nur, was sicher erkennbar ist; bei Unklarheit wähle "unklar" bzw. lass Freitext leer und setze die Konfidenz niedrig. Antworte ausschließlich im vorgegebenen JSON-Format, auf Deutsch.' },
+      { role:'user', content: [
+        { type:'text', text:'Analysiere das Foto und fülle alle Felder des Meldebogens so vollständig wie möglich aus.' },
+        { type:'image_url', image_url:{ url:dataUrl, detail:'auto' } }
+      ]}
+    ],
+    response_format: { type:'json_schema', json_schema: schema }
+  };
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer '+key }, body: JSON.stringify(body)
+  });
+  if (!res.ok) { let m='HTTP '+res.status; try{const e=await res.json(); if(e.error?.message)m=e.error.message;}catch{} throw new Error(m); }
+  const data = await res.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) throw new Error('Leere Antwort vom Modell.');
+  return JSON.parse(content);
+}
+
+/* ── Felder sichtbar nacheinander füllen + zählen ── */
+async function renderReportAnimated(ai) {
+  $('ticketId').textContent = 'ENTWURF · ' + ticketNumber();
+  setConf('cArt', ai.konfidenz_art); setConf('cBesch', ai.konfidenz_beschreibung);
+
+  // Objekt-Chips
+  const obj = $('objects'); obj.innerHTML = '';
+  (ai.sichtbare_objekte||[]).forEach(o => { const c=document.createElement('span'); c.className='chip'; c.textContent=o; obj.appendChild(c); });
+
+  // Reihenfolge der Befüllung (Standortfelder sind ggf. schon gesetzt → werden mitgezählt, aber nicht überschrieben)
+  const plan = [
+    ['w_art','fArt', ai.art_des_mangels],
+    ['w_kat','fKat', ai.kategorie],
+    ['w_unter','fUnter', ai.unterkategorie],
+    ['w_sev','fSev', ai.schweregrad],
+    ['w_besch','fBesch', ai.beschreibung],
+    ['w_ausmass','fAusmass', ai.ausmass],
+    ['w_flaeche','fFlaeche', ai.betroffene_flaeche],
+    ['w_gefahr','fGefahr', ai.akute_gefahr],
+    ['w_verkehr','fVerkehr', ai.verkehrsbehinderung],
+    ['w_massnahme','fMassnahme', ai.empfohlene_sofortmassnahme],
+    ['w_witter','fWitter', ai.witterung],
+    ['w_licht','fLicht', ai.lichtverhaeltnisse],
+    ['w_orient','fOrient', ai.orientierungspunkt],
+    ['w_fach','fFach', ai.zustaendiger_fachbereich],
+    ['w_prio','fPrio', ai.prioritaet],
+    ['w_zeit','fZeit', state.exifTime || nowLabel()],
+    ['w_datenschutz','fDatenschutz', ai.personenbezug],
+  ];
+
+  let count = countAutoFilled(); // bereits gesetzte Standortfelder
+  $('autofillBanner').classList.add('show');
+  updateCount(count);
+
+  for (const [wrapId, inputId, value] of plan) {
+    if (value === undefined || value === null || value === '') continue;
+    const filled = setField(wrapId, inputId, value);
+    if (filled) { count++; updateCount(count); }
+    await sleep(75);
+  }
+}
+
+function setField(wrapId, inputId, value) {
+  const wrap = $(wrapId), el = $(inputId);
+  if (!el) return false;
+  el.value = value;
+  if (VISION_IDS.includes(inputId)) state.aiValues[inputId] = String(value);  // KI-Vorschlag merken
+  wrap.classList.add('is-auto','just-filled');
+  setTimeout(() => wrap.classList.remove('just-filled'), 1000);
+  return true;
+}
+
+/* Erfasst, welche KI-Vorschläge der Mensch nachträglich ändert */
+function attachCorrectionTracking() {
+  VISION_IDS.forEach(id => {
+    const el = $(id); if (!el) return;
+    const handler = () => {
+      const wrap = el.closest('.field');
+      const changed = (id in state.aiValues) && el.value.trim() !== state.aiValues[id].trim();
+      if (wrap) wrap.classList.toggle('corrected', changed);
+    };
+    el.addEventListener('input', handler);
+    el.addEventListener('change', handler);
+  });
+}
+function countCorrections() {
+  let n = 0;
+  for (const id in state.aiValues) { const el = $(id); if (el && el.value.trim() !== state.aiValues[id].trim()) n++; }
+  return n;
+}
+
+function countAutoFilled() {
+  let n = 0;
+  document.querySelectorAll('.field[data-auto]').forEach(f => {
+    const inp = f.querySelector('input,select,textarea');
+    if (inp && inp.value.trim() !== '') { f.classList.add('is-auto'); n++; }
+  });
+  return n;
+}
+function updateCount(n) { $('autofillCount').innerHTML = n + '<small>/19</small>'; }
+
+/* ── Standort ── */
+async function readExif(file) {
+  try {
+    if (!window.exifr) return;
+    const out = await exifr.parse(file, { gps:true, pick:['DateTimeOriginal','latitude','longitude'] });
+    if (out) {
+      if (typeof out.latitude === 'number' && typeof out.longitude === 'number') state.coords = { lat:out.latitude, lon:out.longitude };
+      if (out.DateTimeOriginal) state.exifTime = formatDate(new Date(out.DateTimeOriginal));
+    }
+    // Manche Versionen liefern GPS nur über exifr.gps()
+    if (!state.coords) { const g = await exifr.gps(file); if (g && typeof g.latitude==='number') state.coords = { lat:g.latitude, lon:g.longitude }; }
+  } catch (e) { console.warn('EXIF:', e); }
+}
+
+function getDeviceLocation() {
+  return new Promise(resolve => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      p => resolve({ lat:p.coords.latitude, lon:p.coords.longitude }),
+      () => resolve(null), { enableHighAccuracy:true, timeout:8000, maximumAge:60000 });
+  });
+}
+
+async function reverseGeocode(lat, lon) {
+  const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat='+lat+'&lon='+lon+'&accept-language=de';
+  const res = await fetch(url, { headers:{ 'Accept':'application/json' } });
+  if (!res.ok) throw new Error('Geocoding HTTP '+res.status);
+  const d = await res.json(); const a = d.address || {};
+  const street = [a.road, a.house_number].filter(Boolean).join(' ');
+  const city = a.city||a.town||a.village||a.municipality||'';
+  return [street, [a.postcode, city].filter(Boolean).join(' ')].filter(Boolean).join(', ') || d.display_name || '';
+}
+
+async function applyCoords(lat, lon, source, animate) {
+  state.coords = { lat, lon, source };
+  const badge = $('locSrc'); badge.textContent = source; badge.style.display = 'inline-block';
+  setField('w_koord','fKoord', lat.toFixed(5)+', '+lon.toFixed(5));
+  showMap(lat, lon);
+  try { const addr = await reverseGeocode(lat, lon); if (addr) setField('w_adresse','fAdresse', addr); } catch(e){ console.warn(e); }
+  updateCount(countAutoFilled());
+}
+
+function showMap(lat, lon) {
+  if (typeof L === 'undefined') return;
+  if (!state.map) {
+    state.map = L.map('map').setView([lat, lon], 17);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(state.map);
+    state.marker = L.marker([lat, lon], { draggable:true }).addTo(state.map);
+    state.marker.on('dragend', e => { const p=e.target.getLatLng(); applyCoords(p.lat,p.lng,'manuell',false); });
+    state.map.on('click', e => { state.marker.setLatLng(e.latlng); applyCoords(e.latlng.lat,e.latlng.lng,'manuell',false); });
+    setTimeout(() => state.map.invalidateSize(), 80);
+  } else { state.map.setView([lat, lon], 17); state.marker.setLatLng([lat, lon]); }
+}
+
+/* ── Absenden (Demo) ── */
+function submitReport() {
+  const payload = {
+    meldung_id: $('ticketId').textContent.replace('ENTWURF · ',''),
+    eingereicht_am: new Date().toISOString(),
+    mangel: { art:$('fArt').value, kategorie:$('fKat').value, unterkategorie:$('fUnter').value,
+              beschreibung:$('fBesch').value, schweregrad:$('fSev').value, ausmass:$('fAusmass').value,
+              betroffene_flaeche:$('fFlaeche').value, akute_gefahr:$('fGefahr').value,
+              verkehrsbehinderung:$('fVerkehr').value, empfohlene_massnahme:$('fMassnahme').value },
+    umstaende: { witterung:$('fWitter').value, licht:$('fLicht').value, feststellung:$('fZeit').value },
+    standort: { adresse:$('fAdresse').value, koordinaten:$('fKoord').value, orientierung:$('fOrient').value,
+                quelle: state.coords ? state.coords.source : 'manuell' },
+    einordnung: { fachbereich:$('fFach').value, prioritaet:$('fPrio').value, personenbezug:$('fDatenschutz').value },
+    melder: { name:$('fName').value || 'anonym', email:$('fMail').value },
+    ki_metadaten: state.ai ? { modell:$('model').value, konfidenz_art:state.ai.konfidenz_art, sichtbare_objekte:state.ai.sichtbare_objekte } : null,
+    erfassung: {
+      methode: state.methode || 'manuell',                         // 'ki' | 'manuell'  ← für deine Auswertung
+      modell: state.methode === 'ki' ? $('model').value : null,
+      ki_vorschlaege: state.methode === 'ki' ? Object.keys(state.aiValues).length : 0,
+      davon_korrigiert: state.methode === 'ki' ? countCorrections() : null,
+      dauer_sekunden: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : null
+    }
+  };
+  $('outputJson').innerHTML = highlightJson(JSON.stringify(payload, null, 2));
+  $('sentId').textContent = '✔ '+payload.meldung_id + '  ·  ' + (payload.erfassung.methode === 'ki' ? 'KI' : 'von Hand');
+  $('output').classList.add('show');
+  $('output').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+/* ── Helfer ── */
+function fileToDataUrl(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(new Error('Datei nicht lesbar.')); r.readAsDataURL(file); }); }
+function downscale(dataUrl, maxEdge){ return new Promise(resolve=>{ const img=new Image(); img.onload=()=>{ const s=Math.min(1,maxEdge/Math.max(img.width,img.height)); const w=Math.round(img.width*s),h=Math.round(img.height*s); const c=document.createElement('canvas'); c.width=w;c.height=h; c.getContext('2d').drawImage(img,0,0,w,h); resolve(c.toDataURL('image/jpeg',0.85)); }; img.onerror=()=>resolve(dataUrl); img.src=dataUrl; }); }
+function setStatus(msg,type,busy){ const el=$('status'); el.className='status show '+(type||''); el.innerHTML=(busy?'<span class="spinner"></span>':'')+msg; }
+function setStep(n){ ['st1','st2','st3'].forEach((id,i)=>$(id).classList.toggle('active', i<n)); }
+function setConf(elId,v){ const el=$(elId); if(typeof v!=='number'){el.textContent='–';el.className='conf';return;} const p=Math.round(v*100); el.textContent=p+'%'; el.className='conf '+(p>=80?'hi':p>=55?'mid':'lo'); }
+function revealReport(){ $('report').classList.remove('empty'); $('emptyState').style.display='none'; }
+function ticketNumber(){ const d=new Date(); const y=''+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); return 'MM-'+y+'-'+Math.floor(1000+Math.random()*9000); }
+function formatDate(d){ return d.toLocaleString('de-DE',{ day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit' }); }
+function nowLabel(){ return formatDate(new Date()); }
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+function escapeHtml(s){ return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function highlightJson(j){ return escapeHtml(j).replace(/"([^"]+)":/g,'<span class="k">"$1"</span>:'); }
+</script>
+</body>
+</html>
